@@ -815,7 +815,7 @@ const DB = {
     if (prof.status === "Suspended" || prof.status === "Banned"){
       await sb.auth.signOut(); S.uid = null;
       AUTH.blocked = `This account is ${prof.status.toLowerCase()}${prof.until ? ` until ${fmtD(prof.until)}` : ""}. Reason: violation of community rules.`; return; }
-    AUTH.profile = prof;
+    AUTH.profile = prof; AUTH.premade = !!(session.user.user_metadata && session.user.user_metadata.premade);
     const { data:aal } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
     if (aal && aal.nextLevel === "aal2" && aal.currentLevel !== "aal2") AUTH.need = "code";
     else if (prof.requires_mfa && (!aal || aal.currentLevel !== "aal2")) AUTH.need = "enroll";
@@ -1218,9 +1218,29 @@ ACT.alertSettings = () => { const c = S.alertCfg; const topics = ["New phishing 
    <div class="err" id="e_al"></div><div class="row"><button class="btn" data-act="alertSave">Save</button><button class="btn ghost" data-act="closeModal">Cancel</button></div>`); };
 ACT.alertSave = () => { const on = $("#alOn").checked, t = $$("[name=alT]:checked").map(x => x.value); if (on && !t.length){ $("#e_al").textContent = "Choose at least one topic."; return; }
   Object.assign(S.alertCfg, { on, topics:t, method:$("#alM").value, freq:$("#alF").value }); if (on) notify("Test alert: your news alerts are set up."); save(); closeModal(); render(); toast(on ? "Your news alerts are set up. A test alert was sent." : "News alerts turned off"); };
-ACT.profile = () => { if (S.role !== "learner"){ modal(`<h2>${esc(PERSONA[S.role][0])}</h2><p class="muted">${PERSONA[S.role][1]} account</p><div class="row"><button class="btn ghost" data-act="logout" data-i18n="logout">Log out</button></div>`); return; }
+ACT.profile = () => { if (S.role !== "learner"){ modal(`<h2>${esc(PERSONA[S.role][0])}</h2><p class="muted">${PERSONA[S.role][1]} account</p><div class="row"><button class="btn ghost" data-act="logout" data-i18n="logout">Log out</button></div><div style="margin-top:22px;padding-top:14px;border-top:1px solid var(--line)"><h3 style="color:var(--flag)">Delete account</h3>${AUTH.premade ? `<p class="small muted">Demo accounts can't be deleted so everyone can keep using them.</p>` : `<p class="small muted">Permanently delete your account and progress.</p><button class="btn ghost sm" data-act="delAcct" style="color:var(--flag);box-shadow:inset 0 0 0 1.5px var(--flag)">Delete my account</button>`}</div>`); return; }
   modal(`<h2>Edit profile</h2><label for="pfN">Full name (printed on your certificate)</label><input type="text" id="pfN" value="${esc(S.me.name)}"><label for="pfD">Display name</label><input type="text" id="pfD" value="${esc(S.me.display)}"><label for="pfE">Email</label><input type="email" id="pfE" value="${esc(S.me.email)}" disabled><label class="check"><input type="checkbox" id="pfP" ${S.me.privateRank ? "checked" : ""}> Hide me from the public leaderboard</label><div class="err" id="e_pf"></div>
-   <div class="row"><button class="btn" data-act="profSave">Save</button><button class="btn ghost" data-act="closeModal">Cancel</button><span class="sp"></span><button class="btn ghost sm" data-act="logout">Log out</button></div>`); };
+   <div class="row"><button class="btn" data-act="profSave">Save</button><button class="btn ghost" data-act="closeModal">Cancel</button><span class="sp"></span><button class="btn ghost sm" data-act="logout">Log out</button></div><div style="margin-top:22px;padding-top:14px;border-top:1px solid var(--line)"><h3 style="color:var(--flag)">Delete account</h3>${AUTH.premade ? `<p class="small muted">Demo accounts can't be deleted so everyone can keep using them.</p>` : `<p class="small muted">Permanently delete your account and progress.</p><button class="btn ghost sm" data-act="delAcct" style="color:var(--flag);box-shadow:inset 0 0 0 1.5px var(--flag)">Delete my account</button>`}</div>`); };
+ACT.delAcct = () => modal(`<h2>Delete your account?</h2><p>This permanently deletes your login, profile, training progress, quiz and simulation results, notes, badges, certificate, notifications, ratings and leaderboard entry. It can't be undone.</p><p class="small muted">Phishing reports, replies and Q&amp;A posts you wrote stay up so others are still warned, but your name on them is replaced with "Former member".</p>
+  <label for="daPw">Your password</label><input type="password" id="daPw" autocomplete="current-password">
+  ${AUTH.profile && AUTH.profile.requires_mfa ? `<label for="daCode">6-digit code from your authenticator app</label><input type="text" id="daCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" style="max-width:200px">` : ""}
+  <label for="daTx">Type DELETE to confirm</label><input type="text" id="daTx" autocomplete="off"><div class="err" id="e_da"></div>
+  <div class="row"><button class="btn danger" data-act="delAcctYes" id="daBtn">Delete my account</button><button class="btn ghost" data-act="closeModal">Cancel</button></div>`);
+ACT.delAcctYes = async () => { const pw = $("#daPw").value, e = $("#e_da");
+  if ($("#daCode") && !/^\d{6}$/.test($("#daCode").value.trim())){ e.textContent = "Enter the 6-digit code from your authenticator app."; return; }
+  if ($("#daTx").value.trim() !== "DELETE"){ e.textContent = "Type DELETE in capital letters to confirm."; return; }
+  if (!pw){ e.textContent = "Enter your password."; return; }
+  $("#daBtn").disabled = true; e.textContent = "";
+  const chk = await sb.auth.signInWithPassword({ email:S.me.email, password:pw });
+  if (chk.error){ $("#daBtn").disabled = false; e.textContent = "That password is incorrect."; return; }
+  await DB.refreshAuth();
+  if (AUTH.need === "code"){ const { data:lf } = await sb.auth.mfa.listFactors(); const code = ($("#daCode") ? $("#daCode").value : "").trim();
+    const v = await sb.auth.mfa.challengeAndVerify({ factorId:lf.totp[0].id, code });
+    if (v.error){ closeModal(); render(); toast("That code was wrong, so your account was not deleted. Enter a code to continue."); return; }
+    AUTH.need = null; }
+  const { error } = await sb.rpc("delete_my_account");
+  if (error){ $("#daBtn").disabled = false; e.textContent = /demo/i.test(error.message) ? "Demo accounts can't be deleted." : "Couldn't delete the account: " + error.message; return; }
+  closeModal(); await sb.auth.signOut({ scope:"local" }); S = blankS(); AUTH.premade = false; try { await DB.load(); } catch {} location.hash = "home"; render(); toast("Your account was deleted"); };
 ACT.profSave = () => { const n = val("pfN"); if (n.length < 2){ $("#e_pf").textContent = "Enter your full name."; return; } S.me.name = n; S.me.display = val("pfD") || n; S.me.privateRank = $("#pfP").checked; save(); closeModal(); render(); toast("Profile saved"); };
 ACT.logout = async () => { closeModal(); await sb.auth.signOut(); AUTH.need = null; S = blankS(); UI.auth = { step:"form" }; try { await DB.load(); } catch {} location.hash = "home"; render(); toast("Signed out"); };
 /* UC5 progress report */
